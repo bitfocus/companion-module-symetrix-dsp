@@ -8,6 +8,7 @@ const {
 const presets = require("./presets");
 const actions = require("./actions");
 const feedbacks = require("./feedbacks");
+const SymetrixUdpFeedback = require("./udp-feedback");
 
 class SymetrixDSPInstance extends InstanceBase {
   constructor(internal) {
@@ -39,6 +40,17 @@ class SymetrixDSPInstance extends InstanceBase {
       },
     ];
 
+    // Tracks which control-number variables have already been registered,
+    // so setControlNumberVariable can tell new from already-known in O(1)
+    // instead of linear-scanning self.variables on every message.
+    self._knownControlNumbers = new Set();
+
+    // Tracks the last formatted value actually sent to Companion per
+    // variable, so setControlNumberVariable can skip resending a value
+    // that hasn't actually changed (the DSP resends an unchanged value on
+    // its own periodic cadence regardless of whether anything moved).
+    self._lastSentVariableValues = {};
+
     self.setPresetDefinitions(presets.getPresets(self));
     self.setFeedbackDefinitions(feedbacks.getFeedbacks(self));
     self.setActionDefinitions(actions.getActions(self));
@@ -48,6 +60,32 @@ class SymetrixDSPInstance extends InstanceBase {
     self.disable = false;
 
     self.updateStatus("connecting");
+
+    // Setup UDP feedback client (native Symetrix subscribe/push protocol).
+    // Feedback delivered this way arrives noticeably faster than waiting on
+    // the DSP's TCP-side push (#N=V) notifications; TCP push is still
+    // handled below as a redundant fallback.
+    if (self.config.udp_enabled !== false) {
+      // Explicit empty/undefined checks rather than `x ? ... : default`:
+      // "0" is a valid, meaningful value for source port (bind ephemeral)
+      // and update period, and would be falsy-discarded otherwise.
+      const configNumber = (value, fallback) =>
+        value === undefined || value === null || value === ""
+          ? fallback
+          : Number(value);
+
+      self.udp = new SymetrixUdpFeedback(self, {
+        host: self.config.host ? self.config.host : "127.0.0.1",
+        udpPort: configNumber(self.config.udp_port, 49184),
+        sourcePort: configNumber(self.config.udp_source_port, 49152),
+        periodMs: configNumber(self.config.udp_period_ms, 100),
+        resubscribeIntervalMs: configNumber(self.config.udp_resubscribe_ms, 1000),
+        allowEphemeralFallback: !!self.config.udp_allow_ephemeral_fallback,
+      });
+      self.udp.start();
+    } else {
+      self.udp = undefined;
+    }
 
 	self.log("info", `Connecting to Control TCP. Host: ${self.config.host} Port: ${self.config.port}`);
     // Setup new TCP connection from ../../tcp by Companion core developers.
@@ -160,12 +198,25 @@ class SymetrixDSPInstance extends InstanceBase {
             break;
 
           case "GPU":
-            // Loop through all Push enabled controllers and get their values.
+            // Loop through all push-enabled controllers.
             command.input
               .slice(6)
               .split("\r")
               .forEach(function (c) {
-                self.tcp.send(`$e GS ${Number(c)}\r\n`);
+                const controlNumber = Number(c);
+                if (!Number.isFinite(controlNumber)) return;
+
+                if (self.udp) {
+                  // Arm the fast native UDP push path for ongoing updates.
+                  self.udp.addController(controlNumber);
+                }
+
+                // Always actively fetch the current value too: UDP
+                // subscribe does not reliably return an immediate snapshot
+                // on all hardware, so without this, a control that never
+                // changes after connecting never gets a variable created
+                // at all.
+                self.tcp.send(`$e GS ${controlNumber}\r\n`);
               });
             break;
 
@@ -186,9 +237,16 @@ class SymetrixDSPInstance extends InstanceBase {
     self.states = {};
     self.feedbacks = {};
     self.variables = [];
+    self._knownControlNumbers = new Set();
+    self._lastSentVariableValues = {};
 
     if (self.tcp !== undefined) {
       self.tcp.destroy();
+    }
+
+    if (self.udp !== undefined) {
+      self.udp.stop();
+      self.udp = undefined;
     }
 
     self.disable = true;
@@ -197,7 +255,7 @@ class SymetrixDSPInstance extends InstanceBase {
     self.setVariableValues({ connected: self.tcp.isConnected });
     self.checkFeedbacks("connected");
 
-    log("debug", `destroy ${self.id}`);
+    self.log("debug", `destroy ${self.id}`);
   }
 
   /**
@@ -217,7 +275,12 @@ class SymetrixDSPInstance extends InstanceBase {
       delete self.tcp;
     }
 
-    self.init();
+    if (self.udp !== undefined) {
+      self.udp.stop();
+      delete self.udp;
+    }
+
+    self.init(self.config);
   }
 
   /**
@@ -267,6 +330,79 @@ class SymetrixDSPInstance extends InstanceBase {
         required: true,
         regex: Regex.PORT,
       },
+      {
+        type: "static-text",
+        id: "udp_info",
+        label: "UDP Feedback",
+        width: 12,
+        value: `
+					<div class="alert alert-info">
+						Feedback (button state) is delivered over the DSP's native UDP subscribe/push
+						protocol instead of waiting on TCP push, which is noticeably faster.
+						Writes (button presses) always use the TCP connection above and are unaffected
+						by these settings.
+					</div>
+				`,
+      },
+      {
+        type: "checkbox",
+        id: "udp_enabled",
+        label: "Enable UDP feedback",
+        width: 4,
+        default: true,
+      },
+      {
+        type: "textinput",
+        id: "udp_port",
+        label: "DSP UDP Port",
+        width: 4,
+        default: "49184",
+        regex: Regex.PORT,
+      },
+      {
+        type: "textinput",
+        id: "udp_source_port",
+        label: "Local Source Port",
+        tooltip:
+          "Some Symetrix units (e.g. Radius 12x8 EX) require the client to be bound to this exact port or they will not reply at all. Only change this if you know your hardware doesn't need it.",
+        width: 4,
+        default: "49152",
+        regex: Regex.PORT,
+      },
+      {
+        type: "dropdown",
+        id: "udp_period_ms",
+        label: "Requested Update Period",
+        tooltip: "How often the DSP should push updates for a changed control.",
+        width: 4,
+        default: "100",
+        choices: [
+          { id: "50", label: "50 ms" },
+          { id: "100", label: "100 ms" },
+          { id: "1000", label: "1000 ms" },
+        ],
+      },
+      {
+        type: "number",
+        id: "udp_resubscribe_ms",
+        label: "Resubscribe / Keepalive Interval (ms)",
+        tooltip:
+          "Subscriptions expire on the DSP if not refreshed periodically. Lower this if feedback appears to stop updating after a while.",
+        width: 4,
+        default: 1000,
+        min: 200,
+        max: 5000,
+        required: true,
+      },
+      {
+        type: "checkbox",
+        id: "udp_allow_ephemeral_fallback",
+        label: "Allow fallback to any local port if source port binding fails",
+        tooltip:
+          "Leave this off if your hardware requires the fixed local source port above (e.g. Radius 12x8 EX) — a silent fallback would just look like feedback has stopped working.",
+        width: 12,
+        default: false,
+      },
     ];
   }
 
@@ -279,13 +415,14 @@ class SymetrixDSPInstance extends InstanceBase {
   setControlNumberVariable(control_number, control_value) {
     let self = this;
 
-    // Check if variables already has been declared for specific control number
-    let foundControlNumberVariable = self.variables.some(function (variable) {
-      return variable.name === `control_number_${control_number}`;
-    });
+    // Check if a variable already has been declared for this specific
+    // control number.
+    const isNewControlNumber = !self._knownControlNumbers.has(control_number);
 
     // If control number has no variable yet, create one
-    if (!foundControlNumberVariable) {
+    if (isNewControlNumber) {
+      self._knownControlNumbers.add(control_number);
+
       // Binary
       self.variables.push({
         variableId: `control_number_${control_number}`,
@@ -306,6 +443,10 @@ class SymetrixDSPInstance extends InstanceBase {
 
       self.setVariableDefinitions(self.variables);
     }
+
+    // Captured before being overwritten below, so we can tell whether this
+    // update actually crosses the on/off threshold.
+    const previousValue = self.states[`control_number_${control_number}`];
 
     // Set binary state and variable
     self.states[`control_number_${control_number}`] = control_value;
@@ -333,14 +474,35 @@ class SymetrixDSPInstance extends InstanceBase {
     else dbText = `${db.toFixed(1)} dB`;
 
     self.states[`control_number_${control_number}_db`] = db;
-    self.setVariableValues({
+
+    // Only send values that actually changed since the last time they were
+    // sent to Companion - the DSP resends the same value on its own
+    // periodic cadence regardless of whether anything moved, and sending
+    // that unconditionally is pure wasted IPC traffic.
+    const candidateValues = {
       [`control_number_${control_number}`]: control_value,
       [`control_number_${control_number}_perc`]: `${percentage}%`,
       [`control_number_${control_number}_db`]: dbText,
-    });
+    };
+    const changedValues = {};
+    for (const [key, value] of Object.entries(candidateValues)) {
+      if (self._lastSentVariableValues[key] !== value) {
+        changedValues[key] = value;
+        self._lastSentVariableValues[key] = value;
+      }
+    }
+    if (Object.keys(changedValues).length > 0) {
+      self.setVariableValues(changedValues);
+    }
 
-    // Trigger on/off feedback
-    self.checkFeedbacks("on_off_value");
+    // on_off_value only cares whether the control is above/below zero, so
+    // only recheck feedback when a control actually crosses that line, not
+    // on every fractional change.
+    const wasOn = previousValue > 0;
+    const isOn = control_value > 0;
+    if (wasOn !== isOn) {
+      self.checkFeedbacks("on_off_value");
+    }
   }
 }
 
