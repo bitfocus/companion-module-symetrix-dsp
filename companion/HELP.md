@@ -6,7 +6,13 @@ This module will allow you to control your Symetrix DSP using TCP commands and r
 
 - In Companion, specify the IP address of the Symetrix DSP and the DSP TCP control port (defaults to 48631)
 
-
+**UDP Feedback**
+- **Enable UDP feedback** — on by default. Button feedback is delivered over the DSP's native UDP subscribe/push protocol instead of waiting on TCP push, which is noticeably faster (~100ms or better). Button presses always go out over the TCP connection regardless of this setting.
+- **DSP UDP Port** — default `49184`
+- **Local Source Port** — default `49152`; change only if your hardware doesn't require a fixed source port (some Symetrix units, e.g. the Radius 12x8 EX, do not reply at all on an ephemeral port)
+- **Requested Update Period** — 50 / 100 / 1000 ms
+- **Resubscribe / Keepalive Interval (ms)** — default `1000`; subscriptions expire on the DSP if not refreshed periodically
+- **Allow fallback to any local port if source port binding fails** — off by default, so a bind conflict on hardware that needs the fixed port is reported clearly instead of silently degrading
 
 ### Available actions
 
@@ -41,7 +47,7 @@ This module will allow you to control your Symetrix DSP using TCP commands and r
 - last_preset _(Last recalled preset from the TCP connection. Recalls from Symview will not be displayed)_
 
 **Control values**
-- control_value_### _(Returns the current value of a control number when it updates. **Push must be enabled in Composer for the specific control number**)_
+- control_value_### _(Returns the current value of a control number when it updates. With UDP feedback enabled (default), any control number used in an action or feedback is auto-subscribed for live updates — Push does **not** need to be enabled in Composer. With UDP feedback disabled, **Push must be enabled in Composer for the specific control number**)_
 
 
 _Note:_ As you can see, the values of control numbers dynamically stored in a variable (replace ### with the control number). 
