@@ -217,7 +217,7 @@ class SymetrixDSPInstance extends InstanceBase {
       delete self.tcp;
     }
 
-    self.init();
+    self.init(config);
   }
 
   /**
