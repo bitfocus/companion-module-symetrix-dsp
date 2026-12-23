@@ -280,7 +280,7 @@ class SymetrixDSPInstance extends InstanceBase {
       delete self.udp;
     }
 
-    self.init(self.config);
+    self.init(config);
   }
 
   /**
