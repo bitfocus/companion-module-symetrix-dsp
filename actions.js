@@ -10,6 +10,16 @@ exports.getActions = function (self) {
     }
   };
 
+  // Opportunistically subscribe a control number for UDP feedback the
+  // moment a button acts on it, so feedback works even for controls the
+  // DSP's "GPU" (get push-enabled controllers) list doesn't happen to
+  // include.
+  const subscribeUDP = (controlNumber) => {
+    if (self.udp) {
+      self.udp.addController(controlNumber);
+    }
+  };
+
   // Flash DSP
   actions["flash_dsp"] = {
     name: "Flash DSP",
@@ -124,6 +134,7 @@ exports.getActions = function (self) {
       },
     ],
     callback: (action) => {
+      subscribeUDP(action.options.control_number);
       sendTCP(
         `$e CS ${action.options.control_number} ${action.options.control_value}`
       );
@@ -173,6 +184,7 @@ exports.getActions = function (self) {
       },
     ],
     callback: (action) => {
+      subscribeUDP(action.options.control_number);
       sendTCP(
         `$e CC ${action.options.control_number} ${action.options.change_type} ${action.options.control_value}`
       );
@@ -209,6 +221,8 @@ exports.getActions = function (self) {
       },
     ],
     callback: (action) => {
+      subscribeUDP(action.options.control_number);
+
       if (
         self.states[`control_number_${action.options.control_number}`] === 0
       ) {
