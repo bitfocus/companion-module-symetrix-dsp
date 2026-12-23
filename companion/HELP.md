@@ -47,7 +47,7 @@ This module will allow you to control your Symetrix DSP using TCP commands and r
 - last_preset _(Last recalled preset from the TCP connection. Recalls from Symview will not be displayed)_
 
 **Control values**
-- control_value_### _(Returns the current value of a control number when it updates. With UDP feedback enabled (default), any control number used in an action or feedback is auto-subscribed for live updates — Push does **not** need to be enabled in Composer. With UDP feedback disabled, **Push must be enabled in Composer for the specific control number**)_
+- control_value_### _(Returns the current value of a control number when it updates. **Push must be enabled in Composer for the specific control number** to receive its value from the moment Companion connects. With UDP feedback enabled (default), a control number without Push is also subscribed for live updates the first time a button action using it is pressed)_
 
 
 _Note:_ As you can see, the values of control numbers dynamically stored in a variable (replace ### with the control number). 
